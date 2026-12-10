@@ -58,8 +58,28 @@ import { subscribe } from '@nextcloud/event-bus'
 subscribe('my-app:item:updated', ({ id }) => refresh(id))
 ```
 
-- The payload is copied with the [structured clone algorithm](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm): other tabs receive plain data, class instances lose their prototype. A payload that cannot be cloned is not sent. `@nextcloud/files` nodes are in that case: broadcast `node.toJSON()` and rebuild the node in the subscribers.
+- The payload is copied with the [structured clone algorithm](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm): other tabs receive plain data, class instances lose their prototype. A payload that cannot be cloned is not sent, see below.
 - Every open tab receives the event, so broadcast the result of something the user did in this tab, not something each tab computes on its own.
+
+#### Payloads that cannot be cloned
+
+Pass a `serialize` option to send something else to the other tabs, and register how to rebuild it for that event. `@nextcloud/files` nodes are in that case:
+
+```js
+import { File, Folder } from '@nextcloud/files'
+import { broadcast, emit, registerBroadcastDeserializer } from '@nextcloud/event-bus'
+
+// In every tab that should receive it, once
+registerBroadcastDeserializer('files:node:updated', (json) => {
+	const [data, davService] = JSON.parse(json)
+	return data.mime === 'httpd/unix-directory' ? new Folder(data, davService) : new File(data, davService)
+})
+
+emit('files:node:updated', node)
+broadcast('files:node:updated', node, { serialize: (node) => node.toJSON() })
+```
+
+A tab without a deserializer for that event drops it and logs a warning.
 
 #### When to use which
 
@@ -67,7 +87,7 @@ Broadcast what the user changed in this tab and other tabs show too. Keep everyt
 
 | Event | Use | Why |
 |---|---|---|
-| File favorited, renamed, moved or deleted | `emit` + `broadcast` | Other tabs list the same files |
+| File favorited, renamed, moved or deleted | `emit` + `broadcast` with `serialize` | Other tabs list the same files |
 | Display name, avatar or status changed | `emit` + `broadcast` | Shown in every tab's header |
 | User setting toggled (hidden files, grid view, theme) | `emit` + `broadcast` | Should apply everywhere |
 | Notification dismissed or marked read | `emit` + `broadcast` | Avoids it popping up again elsewhere |
