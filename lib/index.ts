@@ -99,12 +99,11 @@ export function emit<K extends keyof NextcloudEvents>(
 }
 
 /**
- * Emit an event on the event bus of the other tabs of this Nextcloud instance.
- * Like `BroadcastChannel`, the current tab does not receive it: also call
- * `emit()` if it should. On public pages nothing is sent.
+ * Emit an event in this tab and in the other tabs of this Nextcloud instance.
+ * On public pages it is only emitted in this tab.
  *
- * The payload is copied with the structured clone algorithm: other tabs
- * receive plain data, class instances lose their prototype.
+ * Other tabs receive a copy made with the structured clone algorithm: plain data,
+ * class instances lose their prototype.
  *
  * @param name Name of the event to broadcast
  * @param event Event payload to broadcast
@@ -115,8 +114,8 @@ export function broadcast<K extends keyof NextcloudEvents & string>(
 		? []
 		: [NextcloudEvents[K]]
 ): void {
-	// Opens the channel of this tab on first use
-	getBus()
+	// Also opens the channel of this tab on first use
+	emit(name, ...event)
 
 	const channel = typeof window === 'undefined' ? null : window._nc_event_bus_channel_v1
 	if (channel) {

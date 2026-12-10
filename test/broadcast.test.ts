@@ -56,7 +56,7 @@ afterEach(() => {
 	vi.restoreAllMocks()
 })
 
-test('broadcast reaches the other tabs but not the current one', async () => {
+test('broadcast reaches the current tab and the other tabs', async () => {
 	const { broadcast, subscribe } = await loadPackage()
 	const received = listen()
 	const handler = vi.fn()
@@ -64,8 +64,8 @@ test('broadcast reaches the other tabs but not the current one', async () => {
 	subscribe('files:node:updated', handler)
 	broadcast('files:node:updated', { fileid: 42 })
 
+	expect(handler).toHaveBeenCalledExactlyOnceWith({ fileid: 42 })
 	await vi.waitFor(() => expect(received).toEqual([{ version: 1, name: 'files:node:updated', event: { fileid: 42 } }]))
-	expect(handler).not.toHaveBeenCalled()
 })
 
 test('emit stays in the tab', async () => {
@@ -149,14 +149,29 @@ test('public pages do not broadcast', async () => {
 	expect(window._nc_event_bus_channel_v1).toBeNull()
 })
 
-test('a payload that cannot be cloned is not sent', async () => {
-	const { broadcast } = await loadPackage()
-	const received = listen()
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+test('public pages still emit in the current tab', async () => {
+	document.head.removeAttribute('data-user')
+	const { broadcast, subscribe } = await loadPackage()
+	const handler = vi.fn()
 
-	broadcast('files:node:updated', { callback: () => {} })
+	subscribe('files:node:updated', handler)
+	broadcast('files:node:updated', { fileid: 42 })
+
+	expect(handler).toHaveBeenCalledExactlyOnceWith({ fileid: 42 })
+})
+
+test('a payload that cannot be cloned is only emitted in the current tab', async () => {
+	const { broadcast, subscribe } = await loadPackage()
+	const received = listen()
+	const handler = vi.fn()
+	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+	const event = { callback: () => {} }
+
+	subscribe('files:node:updated', handler)
+	broadcast('files:node:updated', event)
 	await settle()
 
+	expect(handler).toHaveBeenCalledExactlyOnceWith(event)
 	expect(received).toEqual([])
 	expect(error).toHaveBeenCalledWith(expect.stringContaining('toJSON()'), expect.anything())
 })
