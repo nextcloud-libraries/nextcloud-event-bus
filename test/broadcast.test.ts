@@ -50,14 +50,13 @@ afterEach(() => {
 	otherTab.close()
 	window._nc_event_bus_channel_v1?.close()
 	delete window._nc_event_bus_channel_v1
-	delete window._nc_event_bus_deserializers_v1
 	delete window._nc_event_bus
 	delete window._oc_webroot
 	document.head.removeAttribute('data-user')
 	vi.restoreAllMocks()
 })
 
-test('broadcast reaches the current tab and the other tabs', async () => {
+test('broadcast reaches the other tabs but not the current one', async () => {
 	const { broadcast, subscribe } = await loadPackage()
 	const received = listen()
 	const handler = vi.fn()
@@ -65,8 +64,8 @@ test('broadcast reaches the current tab and the other tabs', async () => {
 	subscribe('files:node:updated', handler)
 	broadcast('files:node:updated', { fileid: 42 })
 
-	expect(handler).toHaveBeenCalledExactlyOnceWith({ fileid: 42 })
-	await vi.waitFor(() => expect(received).toEqual([{ version: 1, name: 'files:node:updated', event: { fileid: 42 }, serialized: false }]))
+	await vi.waitFor(() => expect(received).toEqual([{ version: 1, name: 'files:node:updated', event: { fileid: 42 } }]))
+	expect(handler).not.toHaveBeenCalled()
 })
 
 test('emit stays in the tab', async () => {
@@ -87,7 +86,7 @@ test('events from other tabs reach the subscribers', async () => {
 	const handler = vi.fn()
 
 	subscribe('files:node:updated', handler)
-	otherTab.postMessage({ version: 1, name: 'files:node:updated', event: { fileid: 42 }, serialized: false })
+	otherTab.postMessage({ version: 1, name: 'files:node:updated', event: { fileid: 42 } })
 
 	await vi.waitFor(() => expect(handler).toHaveBeenCalledExactlyOnceWith({ fileid: 42 }))
 })
@@ -99,7 +98,7 @@ test('events from other tabs are emitted once with several copies of the package
 
 	first.subscribe('files:node:updated', handler)
 	second.subscribe('files:node:updated', vi.fn())
-	otherTab.postMessage({ version: 1, name: 'files:node:updated', event: { fileid: 42 }, serialized: false })
+	otherTab.postMessage({ version: 1, name: 'files:node:updated', event: { fileid: 42 } })
 
 	await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce())
 	await settle()
@@ -119,7 +118,7 @@ test('unknown messages are ignored', async () => {
 	const handler = vi.fn()
 
 	subscribe('files:node:updated', handler)
-	otherTab.postMessage({ version: 2, name: 'files:node:updated', event: {}, serialized: false })
+	otherTab.postMessage({ version: 2, name: 'files:node:updated', event: {} })
 	otherTab.postMessage('files:node:updated')
 	await settle()
 
@@ -150,17 +149,6 @@ test('public pages do not broadcast', async () => {
 	expect(window._nc_event_bus_channel_v1).toBeNull()
 })
 
-test('public pages still emit in the current tab', async () => {
-	document.head.removeAttribute('data-user')
-	const { broadcast, subscribe } = await loadPackage()
-	const handler = vi.fn()
-
-	subscribe('files:node:updated', handler)
-	broadcast('files:node:updated', { fileid: 42 })
-
-	expect(handler).toHaveBeenCalledExactlyOnceWith({ fileid: 42 })
-})
-
 test('a payload that cannot be cloned is not sent', async () => {
 	const { broadcast } = await loadPackage()
 	const received = listen()
@@ -170,7 +158,7 @@ test('a payload that cannot be cloned is not sent', async () => {
 	await settle()
 
 	expect(received).toEqual([])
-	expect(error).toHaveBeenCalledWith(expect.stringContaining('serialize option'), expect.anything())
+	expect(error).toHaveBeenCalledWith(expect.stringContaining('toJSON()'), expect.anything())
 })
 
 test('other broadcast errors are logged without the payload hint', async () => {
@@ -183,7 +171,7 @@ test('other broadcast errors are logged without the payload hint', async () => {
 	broadcast('files:node:updated', { fileid: 42 })
 
 	expect(error).toHaveBeenCalledWith('could not broadcast the event to other tabs', expect.objectContaining({ name: 'InvalidStateError' }))
-	expect(error).not.toHaveBeenCalledWith(expect.stringContaining('serialize option'), expect.anything())
+	expect(error).not.toHaveBeenCalledWith(expect.stringContaining('toJSON()'), expect.anything())
 })
 
 test('a string payload reaches the other tabs as is', async () => {
@@ -192,101 +180,5 @@ test('a string payload reaches the other tabs as is', async () => {
 
 	broadcast('foo', 'bar')
 
-	await vi.waitFor(() => expect(received).toEqual([{ version: 1, name: 'foo', event: 'bar', serialized: false }]))
-})
-
-/**
- * A class instance that cannot be cloned as is, like the nodes of `@nextcloud/files`
- */
-class Item {
-	constructor(public readonly id: number, public readonly load: () => void = () => {}) {}
-
-	toJSON(): string {
-		return JSON.stringify({ id: this.id })
-	}
-
-	static fromJSON(json: unknown): Item {
-		return new Item(JSON.parse(json as string).id)
-	}
-}
-
-test('serialize sends the serialized payload, the current tab keeps the original', async () => {
-	const { broadcast, subscribe } = await loadPackage()
-	const received = listen()
-	const handler = vi.fn()
-	const item = new Item(42)
-
-	subscribe('foo', handler)
-	broadcast('foo', item, { serialize: (event) => (event as Item).toJSON() })
-
-	expect(handler).toHaveBeenCalledExactlyOnceWith(item)
-	await vi.waitFor(() => expect(received).toEqual([{ version: 1, name: 'foo', event: '{"id":42}', serialized: true }]))
-})
-
-test('a serialized event from another tab goes through its deserializer', async () => {
-	const { registerBroadcastDeserializer, subscribe } = await loadPackage()
-	const handler = vi.fn()
-
-	registerBroadcastDeserializer('foo', Item.fromJSON)
-	subscribe('foo', handler)
-	otherTab.postMessage({ version: 1, name: 'foo', event: '{"id":42}', serialized: true })
-
-	await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce())
-	expect(handler.mock.calls[0]![0]).toBeInstanceOf(Item)
-	expect(handler.mock.calls[0]![0].id).toBe(42)
-})
-
-test('deserializers are shared by the copies of the package', async () => {
-	const first = await loadPackage()
-	const second = await loadPackage()
-	const handler = vi.fn()
-
-	second.registerBroadcastDeserializer('foo', Item.fromJSON)
-	first.subscribe('foo', handler)
-	otherTab.postMessage({ version: 1, name: 'foo', event: '{"id":42}', serialized: true })
-
-	await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce())
-	expect(handler.mock.calls[0]![0]).toBeInstanceOf(Item)
-})
-
-test('a serialized event without deserializer in this tab is dropped', async () => {
-	const { subscribe } = await loadPackage()
-	const handler = vi.fn()
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
-	subscribe('foo', handler)
-	otherTab.postMessage({ version: 1, name: 'foo', event: '{"id":42}', serialized: true })
-
-	await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce())
-	expect(handler).not.toHaveBeenCalled()
-})
-
-test('a serialized event that fails to deserialize is dropped', async () => {
-	const { registerBroadcastDeserializer, subscribe } = await loadPackage()
-	const handler = vi.fn()
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-	registerBroadcastDeserializer('foo', Item.fromJSON)
-	subscribe('foo', handler)
-	otherTab.postMessage({ version: 1, name: 'foo', event: 'not json', serialized: true })
-
-	await vi.waitFor(() => expect(error).toHaveBeenCalledWith('could not deserialize the broadcast event foo', expect.any(SyntaxError)))
-	expect(handler).not.toHaveBeenCalled()
-})
-
-test('a payload that fails to serialize is only emitted in the current tab', async () => {
-	const { broadcast, subscribe } = await loadPackage()
-	const received = listen()
-	const handler = vi.fn()
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-	subscribe('foo', handler)
-	broadcast('foo', new Item(42), { serialize: () => {
-		throw new Error('nope')
-	} })
-	await settle()
-
-	expect(handler).toHaveBeenCalledOnce()
-	expect(received).toEqual([])
-	expect(error).toHaveBeenCalledWith('could not serialize the event foo for the other tabs', expect.any(Error))
+	await vi.waitFor(() => expect(received).toEqual([{ version: 1, name: 'foo', event: 'bar' }]))
 })
