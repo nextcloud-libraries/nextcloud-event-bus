@@ -9,6 +9,9 @@ import type { EventHandler } from './EventHandler.ts'
 import type { IsUndefined } from './types.ts'
 
 import { postBroadcast, setupBroadcastChannel } from './broadcast.ts'
+
+export type { BroadcastDeserializer } from './broadcast.ts'
+export { registerBroadcastDeserializer } from './broadcast.ts'
 import { ProxyBus } from './ProxyBus.ts'
 import { SimpleBus } from './SimpleBus.ts'
 
@@ -99,27 +102,40 @@ export function emit<K extends keyof NextcloudEvents>(
 }
 
 /**
+ * Options of `broadcast()`
+ */
+export interface BroadcastOptions<T> {
+	/**
+	 * Turn the payload into structured cloneable data for the other tabs, e.g. `(node) => node.toJSON()`.
+	 * The tabs receiving it need a deserializer registered with `registerBroadcastDeserializer()`.
+	 */
+	serialize?: (event: T) => unknown
+}
+
+/**
  * Emit an event on the event bus of the other tabs of this Nextcloud instance.
  * Like `BroadcastChannel`, the current tab does not receive it: also call
  * `emit()` if it should. On public pages nothing is sent.
  *
  * The payload is copied with the structured clone algorithm: other tabs
- * receive plain data, class instances lose their prototype.
+ * receive plain data, class instances lose their prototype. Use the
+ * `serialize` option for payloads that cannot be cloned.
  *
  * @param name Name of the event to broadcast
- * @param event Event payload to broadcast
+ * @param args Event payload, and the broadcast options
  */
 export function broadcast<K extends keyof NextcloudEvents & string>(
 	name: K,
-	...event: IsUndefined<NextcloudEvents[K]> extends true
+	...args: IsUndefined<NextcloudEvents[K]> extends true
 		? []
-		: [NextcloudEvents[K]]
+		: [NextcloudEvents[K], BroadcastOptions<NextcloudEvents[K]>?]
 ): void {
+	const [event, options] = args as [NextcloudEvents[K]?, BroadcastOptions<NextcloudEvents[K]>?]
 	// Opens the channel of this tab on first use
 	getBus()
 
 	const channel = typeof window === 'undefined' ? null : window._nc_event_bus_channel_v1
 	if (channel) {
-		postBroadcast(channel, name, event[0])
+		postBroadcast(channel, name, event, options?.serialize as ((event: unknown) => unknown) | undefined)
 	}
 }
